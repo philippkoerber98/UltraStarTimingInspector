@@ -1,0 +1,8 @@
+UltraStar Timing Inspector
+
+This project was begun as an extension of USDX Fix Gap GUI by Vincent Tietz.
+Upstream repository: https://github.com/vtietz/usdxfixgapgui
+Upstream revision used as the starting point: 867a9c0587b5601c2990ae57a8d7a0ff7608b9e0
+
+The upstream MIT license and its original copyright notice are preserved in
+LICENSE.upstream-MIT. The project is distributed under the MIT License.

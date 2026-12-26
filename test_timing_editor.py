@@ -1,0 +1,76 @@
+import os
+from pathlib import Path
+
+import pytest
+
+from repair import MANUAL, backups_for, digest, restore, save_manual_timing
+
+
+@pytest.fixture
+def chart(tmp_path):
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    path = songs / "test.txt"
+    raw = (b"\xef\xbb\xbf#TITLE:Duett\r\n#BPM:120,25\r\n#GAP:100\r\n#P1:One\r\n#P2:Two\r\n"
+           b"P1\r\n: 10 5 0 first\r\nP2\r\n: 10 5 4 second\r\nE\r\n")
+    path.write_bytes(raw)
+    return songs, tmp_path / "backups", path, raw
+
+
+def test_manual_confirmation_staleness_and_restore(chart):
+    root, backups, path, raw = chart
+    with pytest.raises(PermissionError):
+        save_manual_timing(root, backups, path, digest(raw), 900, 120.5)
+    with pytest.raises(ValueError, match="seit dem Öffnen"):
+        save_manual_timing(root, backups, path, digest(raw+b" "), 900, 120.5, confirmed=True)
+    assert path.read_bytes() == raw and not backups.exists()
+    status, _, _ = save_manual_timing(root, backups, path, digest(raw), 900.25, 120.5, confirmed=True)
+    assert status == "Repariert"
+    assert path.read_bytes() == raw.replace(b"120,25", b"120.5").replace(b"#GAP:100", b"#GAP:900.25")
+    manifest, record = next(backups_for(path, backups))
+    assert record["kind"] == MANUAL
+    restore(root, manifest, confirmed=True)
+    assert path.read_bytes() == raw
+
+
+def test_manual_editor_preview_history_and_confirmation(chart, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from core import Result
+    from timing_editor import TimingEditor
+
+    app = QApplication.instance() or QApplication([])
+    root, backups, path, raw = chart
+    result = Result(str(path), "", "Duett", "GAP", 800, .8, "Fehlerhaft",
+                    metrics={"GAP": {"ms": 800, "state": "auffällig", "position_ms": 850}})
+    editor = TimingEditor(root, backups, path, result=result)
+    editor.suggestion.click()
+    assert editor.gap.value() == 900
+    revised_x = editor.note_items[0].rect().x()
+    editor.comparison.setCurrentIndex(1)
+    assert editor.note_items[0].rect().x() < revised_x
+    editor.comparison.setCurrentIndex(0)
+    editor.gap.setValue(900)
+    editor.bpm.setValue(122)
+    editor.undo.click()
+    assert editor.bpm.value() == 120.25
+    editor.redo.click()
+    assert editor.bpm.value() == 122
+    editor.set_duration(5000)
+    editor.set_loop(300, 900)
+    assert editor.loop == (300, 900)
+    assert editor.clock.text().startswith("00:00.300")
+    editor.zoom(1.5)
+    assert editor.timeline.transform().m11() == 1.5
+    assert path.read_bytes() == raw
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+    editor.save_timing()
+    assert path.read_bytes() == raw and not backups.exists()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    editor.save_timing()
+    assert b"#GAP:900\r\n" in path.read_bytes()
+    assert b"#BPM:122\r\n" in path.read_bytes()
+    manifest, _ = next(backups_for(path, backups))
+    restore(root, Path(manifest), confirmed=True)
+    assert path.read_bytes() == raw
+    app.processEvents()

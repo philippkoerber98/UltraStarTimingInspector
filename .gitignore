@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local test snapshots and pilot outputs may contain copied songs or local paths
+program-backup-*/
+drift-bericht/
+drift-pilot/
+duett-bericht/
+gap-pilot/
+reference-review/
+reparaturbericht/
+struktur-bericht/
+pilot-*.json
+environment-before-cuda.txt
+
+# Local state and generated exports
+*.sqlite
+*.sqlite3
+*.db
+analyse-export.csv
