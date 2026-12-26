@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import mkdtemp
 
-from PySide6.QtCore import QThread, QUrl, Qt, Signal, QTimer
+from PySide6.QtCore import QThread, QUrl, Qt, Signal, QTimer, QSize
 from PySide6.QtGui import QDesktopServices, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
@@ -564,8 +564,10 @@ class Main(QMainWindow):
         check.setData(Qt.UserRole, result.path)
         self.table.setItem(row, 0, check)
         folder_button = QToolButton(self.table)
-        folder_button.setObjectName("icon")
+        folder_button.setObjectName("rowFolder")
         folder_button.setIcon(icon("folder"))
+        folder_button.setIconSize(QSize(18, 18))
+        folder_button.setCursor(Qt.PointingHandCursor)
         folder_button.setToolTip("Ordner dieser TXT-Datei in Explorer öffnen")
         folder_button.setAccessibleName("Songordner öffnen")
         folder_button.clicked.connect(lambda checked=False, button=folder_button: self.open_table_song_folder(button))

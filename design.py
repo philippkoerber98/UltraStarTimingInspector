@@ -31,6 +31,7 @@ QPushButton#play {background:#63E2C2;border:0;border-radius:20px;min-height:40px
 QPushButton#play:hover {background:#89F5D7;}
 QPushButton#play:disabled {background:#546275;}
 QToolButton::menu-indicator {image:none;}
+QToolButton#rowFolder {min-width:26px;max-width:26px;min-height:26px;max-height:26px;padding:0;}
 QMenu,QComboBox QAbstractItemView {background:#202836;color:#EAF0F7;border:1px solid #404D62;padding:5px;selection-background-color:#304657;}
 QMenu::item {padding:8px 18px;border-radius:4px;}
 QMenu::item:selected {background:#2C4853;}
@@ -93,7 +94,11 @@ def icon(key,tint="#DCE6F5"):
     elif key=='wave':
         for x,h in enumerate((3,7,10,5,8,2)):p.drawLine(2+x*4,12-h,2+x*4,12+h)
     elif key=='folder':
+        p.setBrush(QColor(color.red(),color.green(),color.blue(),42))
+        p.drawPolygon(QPolygonF([QPointF(2,19),QPointF(2,5),QPointF(9,5),QPointF(11,8),
+                                 QPointF(21,8),QPointF(21,19)]))
         path((2,19),(2,5),(9,5),(11,8),(21,8),(21,19),(2,19))
+        p.drawLine(3,10,20,10)
     elif key=='export':
         path((12,3),(12,14));path((8,10),(12,14),(16,10))
         path((5,14),(5,20),(19,20),(19,14))
