@@ -276,7 +276,7 @@ class Main(QMainWindow):
         self.table.setWordWrap(False)
         self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(True)
-        self.table.sortItems(1,Qt.AscendingOrder)
+        self.table.sortItems(2,Qt.AscendingOrder)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         header.setSectionsClickable(True)
