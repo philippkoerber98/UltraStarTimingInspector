@@ -9,7 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QPainterPath, QPen
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDoubleSpinBox, QGraphicsScene, QGraphicsView, QGridLayout,
-    QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QVBoxLayout,
+    QHBoxLayout, QLabel, QMessageBox, QPushButton, QSlider, QTextEdit, QVBoxLayout,
 )
 
 from audio_analysis import cached_audio_features, decode
@@ -163,6 +163,7 @@ class TimingEditor(QDialog):
         self.root, self.backup_root, self.path = root, backup_root, path
         self.snapshot = digest(path.read_bytes())
         self.song = song = parse_txt(path)
+        self.result = result
         if digest(path.read_bytes()) != self.snapshot:
             raise ValueError("TXT wurde beim Öffnen geändert.")
         if not song.notes or song.bpm <= 0:
@@ -347,6 +348,16 @@ class TimingEditor(QDialog):
         self.message.setWordWrap(True)
         self.message.setMinimumHeight(20)
         layout.addWidget(self.message)
+        self.structure_button = button(layout, "Strukturdetails anzeigen", self.toggle_structure_details, "search")
+        self.structure_details = QTextEdit()
+        self.structure_details.setReadOnly(True)
+        self.structure_details.setObjectName("structureDetails")
+        self.structure_details.setMaximumHeight(145)
+        self.structure_details.hide()
+        self.structure_report = self.build_structure_report(result)
+        self.structure_button.setVisible(bool(self.structure_report))
+        self.structure_details.setPlainText(self.structure_report)
+        layout.addWidget(self.structure_details)
         self.keep_open=QCheckBox("Nach dem Speichern weiter prüfen")
         self.keep_open.setToolTip("Speichert mit Backup und behält den Song in der manuellen Prüfliste.")
         layout.addWidget(self.keep_open)
@@ -373,6 +384,43 @@ class TimingEditor(QDialog):
 
     def open_song_directory(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.path.parent.resolve())))
+
+    def build_structure_report(self, result):
+        is_structural = bool(result and "Struktur" in result.error_type)
+        if not is_structural and not self.song.parse_warnings:
+            return ""
+        lines = ["Strukturprüfung · nur lesende Diagnose", ""]
+        if result and result.error_type:
+            lines.append(f"Analyse-Fehlertyp: {result.error_type}")
+        try:
+            from structural_audit import audit_path
+            audit = audit_path(self.path)
+            findings = [finding for finding in audit.findings
+                        if finding.get("type") != "Kein weiterer Strukturfehler"]
+        except (OSError, UnicodeError, ValueError) as error:
+            findings = []
+            lines.append(f"Der detaillierte TXT-Prüfer konnte nicht ausgewertet werden: {error}")
+        if findings:
+            for finding in findings:
+                lines.extend(("", f"{finding.get('severity', 'Befund')} · {finding.get('type', 'Struktur')}",
+                              f"Betroffene Zeile(n): {finding.get('line', 'unbekannt')}",
+                              finding.get("detail", "Keine weitere Erläuterung vorhanden."),
+                              f"Vorgehen: {finding.get('proposal', 'Manuell prüfen.')}",
+                              f"Automatische Reparatur: {finding.get('repairability', 'nicht bewertet')}"))
+        else:
+            lines.extend(("", "Für den gespeicherten Strukturhinweis wurden in der aktuellen TXT keine" 
+                          " konkreten Zeilenbefunde reproduziert.",
+                          "Der ursprüngliche Analysehinweis kann veraltet sein. Bitte Inhalt und Metadaten" 
+                          " im Chart prüfen."))
+        lines.extend(("", "Wichtig: Ein Formatbefund beweist nicht automatisch, dass Liedtext fehlt." 
+                      " Fehlender Inhalt lässt sich sicher feststellen, wenn eine Zeile nicht lesbar ist" 
+                      " oder ein erwarteter Textwert in der TXT fehlt. Die App ergänzt oder ändert hier nichts."))
+        return "\n".join(lines)
+
+    def toggle_structure_details(self):
+        visible = not self.structure_details.isVisible()
+        self.structure_details.setVisible(visible)
+        self.structure_button.setText("Strukturdetails ausblenden" if visible else "Strukturdetails anzeigen")
 
     def toggle_stretch(self):
         self.draw_notes()

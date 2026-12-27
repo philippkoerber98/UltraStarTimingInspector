@@ -74,3 +74,23 @@ def test_manual_editor_preview_history_and_confirmation(chart, monkeypatch):
     restore(root, Path(manifest), confirmed=True)
     assert path.read_bytes() == raw
     app.processEvents()
+
+
+def test_structure_popup_shows_readable_line_diagnostics(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from core import Result
+    from timing_editor import TimingEditor
+
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "broken-lyric-line.txt"
+    path.write_text("#TITLE:Missing line\n#ARTIST:Demo\n#BPM:120\n#GAP:0\n: 0 4 60\n: 8 4 60 words\nE\n", encoding="utf-8")
+    result = Result(str(path), "Demo", "Missing line", "Struktur", None, 0, "Unsicher",
+                    "Nicht unterstützte oder ungültige Zeile im Notenteil")
+    editor = TimingEditor(tmp_path, tmp_path / "backups", path, result=result)
+    assert not editor.structure_button.isHidden()
+    assert "Nicht lesbare Noten-/Strukturzeile" in editor.structure_report
+    assert "Betroffene Zeile(n): 5" in editor.structure_report
+    assert "Die App ergänzt oder ändert hier nichts." in editor.structure_report
+    editor.close()
+    app.processEvents()
