@@ -36,6 +36,8 @@ def test_gap_step_buttons(tmp_path):
 
 def test_filters_header_and_visible_selection(tmp_path):
     from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt
     from main import Main
     from core import Result
     app=QApplication.instance() or QApplication([])
@@ -57,6 +59,15 @@ def test_filters_header_and_visible_selection(tmp_path):
     assert not window.chosen_paths()
     window.filterbox.clear()
     assert len(window.chosen_paths())==2
+    item=window.table.item(0,0)
+    position=window.table.visualItemRect(item).center()
+    QTest.mouseClick(window.table.viewport(),Qt.LeftButton,pos=position)
+    assert item.checkState()==Qt.Unchecked
+    assert len(window.chosen_paths())==1
+    QTest.mouseClick(window.table.viewport(),Qt.LeftButton,pos=position)
+    assert item.checkState()==Qt.Checked
+    assert len(window.chosen_paths())==2
+    assert window.reanalyze_button.text()=="Ausgewählte Songs erneut analysieren"
     window.close()
 
 def test_song_folder_button_and_csv_export(tmp_path, monkeypatch):
@@ -199,10 +210,14 @@ def test_changed_cached_song_is_marked_and_can_be_reanalyzed_alone(tmp_path, mon
     def fake_scan(root,tolerance,callback,control,only_paths=None,force_paths=None):
         called["only_paths"]=only_paths
         called["force_paths"]=force_paths
-        fresh=Result(str(path),"Demo","After edit","Timing",None,.7,"Teilweise analysierbar")
-        cache_put(root,analysis_cache_key(parse_txt(path),tolerance),fresh)
-        callback(1,1,None,fresh)
-        return [fresh]
+        fresh_results=[]
+        for target in sorted(only_paths):
+            chart=Path(target)
+            fresh=Result(target,"Demo",parse_txt(chart).title,"Timing",None,.7,"Teilweise analysierbar")
+            cache_put(root,analysis_cache_key(parse_txt(chart),tolerance),fresh)
+            fresh_results.append(fresh)
+            callback(len(fresh_results),len(only_paths),None,fresh)
+        return fresh_results
     monkeypatch.setattr(main_module,"run_scan",fake_scan)
     window.table.item(0,0).setCheckState(Qt.Checked)
     window.reanalyze_selected()
@@ -217,4 +232,20 @@ def test_changed_cached_song_is_marked_and_can_be_reanalyzed_alone(tmp_path, mon
     window.refresh_stats()
     assert str(path) in window.stale_paths
     assert window.table.item(0,7).text()=="Analyse veraltet"
+
+    second=tmp_path/"second.txt"
+    second.write_text("#TITLE:Second\n#ARTIST:Demo\n#BPM:120\n#GAP:0\n: 0 4 0 test\nE\n")
+    window.add_result(2,2,None,Result(str(second),"Demo","Second","Timing",None,.4,"Unsicher"))
+    second_item=next(window.table.item(row,0) for row in range(window.table.rowCount())
+                     if window.table.item(row,0).data(Qt.UserRole)==str(second))
+    second_item.setCheckState(Qt.Checked)
+    assert window.reanalyze_button.isEnabled()
+    assert window.reanalyze_button.text()=="Ausgewählte Songs erneut analysieren"
+    window.reanalyze_selected()
+    for _ in range(400):
+        if window.thread is None: break
+        QTest.qWait(20)
+    assert called["only_paths"]=={str(path),str(second)}
+    assert called["force_paths"]=={str(path),str(second)}
+    assert len(window.results)==2
     window.close()

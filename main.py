@@ -471,19 +471,19 @@ class Main(QMainWindow):
         if self.thread or self.repair_thread:
             return
         paths = self.chosen_paths()
-        if len(paths) != 1:
-            QMessageBox.information(self, "Song erneut analysieren", "Bitte wähle genau einen Song über seine Checkbox aus.")
+        if not paths:
+            QMessageBox.information(self, "Songs erneut analysieren", "Bitte wähle mindestens einen Song über seine Checkbox aus.")
             return
-        path = paths[0]
-        chart = Path(path)
-        if not chart.is_file():
-            QMessageBox.warning(self, "Song erneut analysieren", "Die TXT-Datei wurde nicht gefunden. Aktualisiere die Songliste.")
+        missing = [path for path in paths if not Path(path).is_file()]
+        if missing:
+            QMessageBox.warning(self, "Songs erneut analysieren", f"{len(missing)} ausgewählte TXT-Datei(en) wurden nicht gefunden. Aktualisiere die Songliste.")
             return
         self.progress.setRange(0, 0)
-        self.report_status.setText(f"Einzelsong wird analysiert · {chart.stem}")
+        count = len(paths)
+        self.report_status.setText(f"{count} ausgewählte(r) Song(s) werden einzeln neu analysiert …")
         self._loading_cached = True
         self.thread = ScanThread(self.current_root(), self.tol.value(), self,
-                                 only_paths={path}, force_paths={path})
+                                 only_paths=set(paths), force_paths=set(paths))
         self.thread.progress.connect(self.add_result)
         self.thread.outcome.connect(self.finished)
         self.thread.finished.connect(self.thread_finished)
@@ -706,10 +706,11 @@ class Main(QMainWindow):
         self.verify_repairs.setEnabled(bool(active) and not running)
         self.review_start.setVisible(self.manual_only.isChecked())
         self.stats.setText(f"{len(visible):,} von {len(self.results):,} Songs  ·  {active} ausgewählt".replace(",", "."))
+        selected = [item for item in visible if item.checkState() == Qt.Checked]
         if active == 1:
-            item = next(item for item in visible if item.checkState() == Qt.Checked)
-            self.check_result_freshness(item.data(Qt.UserRole))
-        self.reanalyze_button.setEnabled(active == 1 and not running)
+            self.check_result_freshness(selected[0].data(Qt.UserRole))
+        self.reanalyze_button.setText("Song erneut analysieren" if active == 1 else "Ausgewählte Songs erneut analysieren")
+        self.reanalyze_button.setEnabled(active > 0 and not running)
         if self.thread and self.eta is not None and not self.thread.control["paused"]:
             minutes, seconds = divmod(round(self.eta), 60)
             self.stats.setText(self.stats.text()+f"  ·  Restzeit {minutes} min {seconds:02d} s")
@@ -781,7 +782,8 @@ class Main(QMainWindow):
         elif cancelled:
             self.report_status.setText("Abgebrochen. „Analyse starten“ verwendet gespeicherte Ergebnisse.")
         elif self.thread and self.thread.only_paths:
-            self.report_status.setText("Songanalyse abgeschlossen. Das aktualisierte Ergebnis wurde gespeichert.")
+            count = len(self.thread.only_paths)
+            self.report_status.setText(f"Einzelanalyse abgeschlossen · {count} ausgewählte(r) Song(s) aktualisiert.")
         else:
             self.report_status.setText("Durchlauf abgeschlossen. Analyse und Top 15 liegen im Berichtsordner.")
 
