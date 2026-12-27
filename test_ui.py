@@ -134,6 +134,50 @@ def test_status_filter_search_and_folder_icon_alignment(tmp_path):
     folder_cell=window.table.cellWidget(0,1)
     folder_button=folder_cell.findChild(QToolButton)
     assert abs(folder_button.geometry().center().y()-folder_cell.height()/2)<=1
+    assert folder_cell.rect().contains(folder_button.geometry())
+    window.close()
+
+
+def test_duet_repair_filter_and_selection(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    import main as main_module
+    from core import Result
+    from repair import DUET
+
+    app = QApplication.instance() or QApplication([])
+    window = main_module.Main()
+    window.root.setText(str(tmp_path))
+    duet = str(tmp_path / "duet.txt")
+    solo = str(tmp_path / "solo.txt")
+    window.add_result(1, 2, None, Result(duet, "Demo", "Duet", "Vermutetes Duett", None, 0, "Unsicher"))
+    window.add_result(2, 2, None, Result(solo, "Demo", "Solo", "GAP", 600, .9, "Fehlerhaft"))
+    window.header_click(0)
+    window.duet_only.click()
+    assert window.chosen_paths() == [duet]
+    assert window.table.horizontalHeader().state == Qt.Checked
+    assert window.verify_repairs.text() == "Duette prüfen"
+    assert not window.approved_selection()
+
+    plan = SimpleNamespace(path=duet, kind=DUET, accepted=True)
+    calls = []
+
+    def prepare(root, path, *, kind):
+        calls.append((path, kind))
+        return plan
+
+    monkeypatch.setattr(main_module, "prepare", prepare)
+    monkeypatch.setattr(window, "plan_summary", lambda plan: "")
+    monkeypatch.setattr(window, "launch_repair_job", lambda work: work())
+    window.verify_repairs.click()
+    assert calls == [(duet, DUET)]
+    window.plans[duet] = plan
+    window.refresh_stats()
+    assert window.approved_selection() == [plan]
+    assert window.repair.text() == "Duette reparieren …"
+    window.all_filter.click()
+    assert set(window.chosen_paths()) == {duet, solo}
     window.close()
 
 def test_repair_outcome_keeps_title_and_updates_correct_columns(tmp_path, monkeypatch):

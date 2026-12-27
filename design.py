@@ -31,7 +31,10 @@ QPushButton#play {background:#63E2C2;border:0;border-radius:20px;min-height:40px
 QPushButton#play:hover {background:#89F5D7;}
 QPushButton#play:disabled {background:#546275;}
 QToolButton::menu-indicator {image:none;}
-QToolButton#rowFolder {min-width:26px;max-width:26px;min-height:26px;max-height:26px;padding:0;}
+QToolButton#rowFolder {min-height:0;padding:0;}
+QComboBox#statusFilter {padding-right:34px;}
+QComboBox#statusFilter::drop-down {width:30px;border:0;}
+QComboBox#statusFilter::down-arrow {image:none;}
 QMenu,QComboBox QAbstractItemView {background:#202836;color:#EAF0F7;border:1px solid #404D62;padding:5px;selection-background-color:#304657;}
 QMenu::item {padding:8px 18px;border-radius:4px;}
 QMenu::item:selected {background:#2C4853;}
@@ -124,6 +127,7 @@ def icon(key,tint="#DCE6F5"):
         path((4,20),(5,15),(16,4),(20,8),(9,19),(4,20));path((14,6),(18,10))
     elif key=='check':path((4,12),(10,18),(20,6))
     elif key=='back':path((14,5),(7,12),(14,19))
+    elif key=='down':path((6,9),(12,15),(18,9))
     p.end()
     return QIcon(pix)
 

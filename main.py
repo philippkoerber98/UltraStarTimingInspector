@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from PySide6.QtCore import QThread, QUrl, Qt, Signal, QTimer, QSize
-from PySide6.QtGui import QDesktopServices, QColor
+from PySide6.QtGui import QDesktopServices, QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSpinBox,
@@ -82,6 +82,14 @@ class SearchLineEdit(QLineEdit):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.search_glyph.move(6, max(0, (self.height() - self.search_glyph.height()) // 2))
+
+class StatusComboBox(QComboBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        arrow = icon("down", "#ACB9CB" if self.isEnabled() else "#798598")
+        arrow.paint(painter, self.width() - 24, (self.height() - 16) // 2, 16, 16)
+
 
 class NumericItem(QTableWidgetItem):
     def __init__(self, label, value):
@@ -255,7 +263,6 @@ class Main(QMainWindow):
         self.menu.addAction("Timing-Toleranz einstellen …", self.set_tolerance)
         self.load_cached = self.menu.addAction("Gespeicherte Ergebnisse aktualisieren", self.begin_cached)
         self.menu.addSeparator()
-        self.restore_button = self.menu.addAction("Original wiederherstellen …", self.restore_current)
         self.open_reports = self.menu.addAction("Berichtsordner öffnen", self.show_reports)
         self.export = self.menu.addAction("Bericht exportieren …", self.report)
 
@@ -272,17 +279,24 @@ class Main(QMainWindow):
         self.filterbox.setPlaceholderText("Interpret, Titel oder Fehler suchen")
         self.filterbox.setMinimumWidth(185)
         toolbar.addWidget(self.filterbox, 1)
-        self.status_filter = QComboBox()
+        self.status_filter = StatusComboBox()
+        self.status_filter.setObjectName("statusFilter")
         self.status_filter.addItem("Alle Status", "")
         self.status_filter.setMinimumWidth(145)
         for status in REVIEW_STATUSES:
             self.status_filter.addItem(status, status)
         toolbar.addWidget(self.status_filter)
-        self.all_filter = button(toolbar, "Alle Songs", lambda: self.set_filter("all"))
-        self.manual_only = button(toolbar, "Manuell prüfen", lambda: self.set_filter("manual"))
-        self.verified_only = button(toolbar, "Reparierbar", lambda: self.set_filter("ready"))
-        for control in (self.all_filter, self.manual_only, self.verified_only):
+        self.csv_button = button(toolbar, "CSV exportieren", self.export_table_csv, "export")
+        views = row(layout)
+        self.all_filter = button(views, "Alle Songs", lambda: self.set_filter("all"))
+        self.manual_only = button(views, "Manuell prüfen", lambda: self.set_filter("manual"))
+        self.verified_only = button(views, "Reparierbar", lambda: self.set_filter("ready"))
+        self.duet_only = button(views, "Duett-Reparatur", lambda: self.set_filter("duet"),
+                                tip="Vermutete Duette und Duett-Reparaturvorschläge anzeigen")
+        for control in (self.all_filter, self.manual_only, self.verified_only, self.duet_only):
             control.setCheckable(True)
+        views.addStretch()
+        self.review_start = button(views, "Prüfung fortsetzen", self.start_manual_review, "play")
         self.all_filter.setChecked(True)
         self.manual_only.toggled.connect(self.manual_filter_changed)
         self.verified_only.toggled.connect(self.apply_filter)
@@ -296,8 +310,10 @@ class Main(QMainWindow):
         self.table.horizontalHeaderItem(0).setToolTip("Alle sichtbaren Songs auswählen oder abwählen")
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Interactive)
-        for column, width in enumerate((42, 38, 150, 200, 190, 110, 95, 220)):
+        # Qt subtracts the table item's horizontal padding from the cell widget.
+        for column, width in enumerate((42, 48, 150, 200, 190, 110, 95, 220)):
             self.table.setColumnWidth(column, width)
+        header.setSectionResizeMode(1, QHeaderView.Fixed)
         header.setSectionResizeMode(3, QHeaderView.Stretch)
         header.setStretchLastSection(True)
         self.table.verticalHeader().hide()
@@ -322,17 +338,18 @@ class Main(QMainWindow):
         layout.addWidget(self.table, 1)
         layout.addWidget(self.detailbox)
 
-        actions = row(layout)
         self.stats = label("")
         self.stats.setWordWrap(True)
-        actions.addWidget(self.stats, 1)
+        layout.addWidget(self.stats)
+        actions = row(layout)
         self.details_button = button(actions, "Details", lambda: self.detailbox.setVisible(not self.detailbox.isVisible()))
-        self.csv_button = button(actions, "CSV exportieren", self.export_table_csv, "export")
+        self.edit_timing = button(actions, "Timing bearbeiten", self.open_timing_editor, "edit")
+        self.restore_button = button(actions, "Wiederherstellen …", self.restore_current,
+                                     tip="Originaldatei des markierten Songs aus dem Backup wiederherstellen")
+        actions.addStretch()
         self.reanalyze_button = button(actions, "Song erneut analysieren", self.reanalyze_selected, "wave")
         self.verify_repairs = button(actions, "Reparatur prüfen", self.verify_selected, "check",
                                      "Prüft, ob die ausgewählten Songs automatisch korrigiert werden können. Schreibt keine Songdateien.")
-        self.edit_timing = button(actions, "Timing bearbeiten", self.open_timing_editor, "edit")
-        self.review_start = button(actions, "Prüfung fortsetzen", self.start_manual_review, "play")
         self.repair = button(actions, "Ausgewählte Songs reparieren …", self.repair_selected, role="primary")
         self.setCentralWidget(widget)
         self.root.textChanged.connect(self.refresh_stats)
@@ -340,6 +357,7 @@ class Main(QMainWindow):
         self.refresh_stats()
 
     def set_filter(self, name):
+        self.duet_only.setChecked(name == "duet")
         self.all_filter.setChecked(name == "all")
         self.manual_only.setChecked(name == "manual")
         self.verified_only.setChecked(name == "ready")
@@ -683,13 +701,17 @@ class Main(QMainWindow):
     def apply_filter(self, *_):
         if getattr(self, "_loading_cached", False):
             return
-        self.all_filter.setChecked(not self.manual_only.isChecked() and not self.verified_only.isChecked())
+        self.all_filter.setChecked(not any(control.isChecked() for control in
+                                           (self.manual_only, self.verified_only, self.duet_only)))
         query = self.filterbox.text().strip().casefold()
         chosen_status = self.status_filter.currentData()
         store = self.review_store() if self.manual_only.isChecked() or chosen_status in REVIEW_STATUSES else None
         for row in range(self.table.rowCount()):
             match = not query or any(query in item.text().casefold() for col in range(2, 8)
                                      if (item := self.table.item(row, col)) is not None)
+            if self.duet_only.isChecked():
+                check = self.table.item(row, 0)
+                match = bool(match and check and self.is_duet_candidate(check.data(Qt.UserRole)))
             if self.verified_only.isChecked():
                 item = self.table.item(row, 0)
                 plan = self.plans.get(item.data(Qt.UserRole)) if item else None
@@ -742,12 +764,14 @@ class Main(QMainWindow):
         header.state=Qt.Unchecked if not active else Qt.Checked if active==len(visible) else Qt.PartiallyChecked
         header.viewport().update()
         running = bool(self.thread or self.repair_thread)
+        duet_mode = self.duet_only.isChecked()
         repairable = len(self.approved_selection())
+        self.repair.setText("Duette reparieren …" if duet_mode else "Auswahl reparieren …")
         self.repair.setVisible(bool(repairable))
         self.repair.setEnabled(bool(repairable) and not running)
+        self.verify_repairs.setText("Duette prüfen" if duet_mode else "Reparatur prüfen")
         self.verify_repairs.setVisible(bool(active))
         self.verify_repairs.setEnabled(bool(active) and not running)
-        self.review_start.setVisible(self.manual_only.isChecked())
         self.stats.setText(f"{len(visible):,} von {len(self.results):,} Songs  ·  {active} ausgewählt".replace(",", "."))
         selected = [item for item in visible if item.checkState() == Qt.Checked]
         if active == 1:
@@ -782,7 +806,7 @@ class Main(QMainWindow):
         ready = not running
         for widget in (self.root, self.pick_button, self.start, self.more, self.filterbox,
                        self.status_filter, self.all_filter, self.verified_only, self.manual_only,
-                       self.review_start, self.edit_timing):
+                       self.duet_only, self.review_start, self.edit_timing, self.restore_button):
             widget.setEnabled(ready)
         self.start.setVisible(not scanning)
         self.pause.setVisible(scanning and not self.thread.cached and not paused)
@@ -946,7 +970,14 @@ class Main(QMainWindow):
                 and item.checkState() == Qt.Checked and Path(item.data(Qt.UserRole)).is_relative_to(root)]
 
     def approved_selection(self):
-        return selected_plans(self.plans, self.chosen_paths())
+        approved = selected_plans(self.plans, self.chosen_paths())
+        return [plan for plan in approved if plan.kind == DUET] if self.duet_only.isChecked() else approved
+
+    def is_duet_candidate(self, path):
+        result = self.results[path]
+        plan = self.plans.get(path)
+        return bool((plan and plan.kind == DUET) or
+                    ("Vermutetes Duett" in result.error_type and result.status not in {"Repariert", MANUAL}))
 
     @staticmethod
     def plan_summary(plan):
@@ -1019,8 +1050,10 @@ class Main(QMainWindow):
             metrics = self.results[path].metrics
             result = self.results[path]
             plan = self.plans.get(path)
-            if (plan and plan.kind == DUET) or "Vermutetes Duett" in result.error_type:
+            if self.is_duet_candidate(path):
                 candidates.append((path, DUET))
+            elif self.duet_only.isChecked():
+                continue
             elif (plan and plan.kind == DRIFT) or metrics.get(DRIFT, {}).get("state") == "auffällig":
                 candidates.append((path, DRIFT))
             elif plan or metrics.get(GAP, {}).get("state") == "auffällig":
@@ -1043,15 +1076,18 @@ class Main(QMainWindow):
             return
         root = self.current_root()
         dialog = QDialog(self)
-        dialog.setWindowTitle("Korrekturen prüfen und speichern")
+        dialog.setWindowTitle("Duett-Reparatur prüfen und speichern" if self.duet_only.isChecked()
+                              else "Korrekturen prüfen und speichern")
         dialog.resize(850, 600)
         layout = QVBoxLayout(dialog)
         selected = len(self.chosen_paths())
         layout.addWidget(QLabel(f"{selected} ausgewählt · {len(approved)} verifiziert · {selected-len(approved)} werden übersprungen"))
-        listing = QTextEdit()
-        listing.setReadOnly(True)
-        listing.setPlainText("\n\n".join(f"{p.title}\n{self.plan_summary(p)}" for p in approved if p.kind != DUET))
-        layout.addWidget(listing)
+        timing_plans = [plan for plan in approved if plan.kind != DUET]
+        if timing_plans:
+            listing = QTextEdit()
+            listing.setReadOnly(True)
+            listing.setPlainText("\n\n".join(f"{plan.title}\n{self.plan_summary(plan)}" for plan in timing_plans))
+            layout.addWidget(listing)
         duet_edits = {}
         if any(plan.kind == DUET for plan in approved):
             layout.addWidget(QLabel("Duett-Vorschau · bestehende Stimmnamen bleiben unverändert"))
