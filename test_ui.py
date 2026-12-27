@@ -94,6 +94,50 @@ def test_song_folder_button_and_csv_export(tmp_path, monkeypatch):
     assert row["GAP Details"]
     window.close()
 
+def test_repair_outcome_keeps_title_and_updates_correct_columns(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    import main as main_module
+    from main import Main
+    from core import Result
+
+    app=QApplication.instance() or QApplication([])
+    path=tmp_path/"original.txt"
+    path.write_text("#TITLE:Original Song Title\n#ARTIST:Demo Artist\n#BPM:120\n#GAP:100\n: 0 4 0 test\nE\n")
+    window=Main()
+    window.root.setText(str(tmp_path))
+    window.add_result(1,1,None,Result(str(path),"Demo Artist","Original Song Title","GAP",500,.82,"Fehlerhaft",
+        metrics={"GAP":{"state":"auffällig","ms":500}}))
+    monkeypatch.setattr(main_module,"save_plans",lambda *args,**kwargs:None)
+
+    window.repair_outcome([(str(path),"Manuell bestätigt","backup",None)],"")
+
+    assert window.table.item(0,3).text()=="Original Song Title"
+    assert window.table.item(0,4).text()=="Manuell bestätigt"
+    assert window.table.item(0,5).text()=="—"
+    assert window.table.item(0,6).text()=="0%"
+    assert window.table.item(0,7).text()=="Manuell bestätigt"
+    window.close()
+
+def test_restored_open_review_uses_status_column_without_changing_title(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from main import Main, OPEN
+
+    app=QApplication.instance() or QApplication([])
+    path=tmp_path/"open.txt"
+    path.write_text("#TITLE:Recovered Title\n#ARTIST:Recovered Artist\n#BPM:120\n#GAP:250\n: 0 4 0 test\nE\n")
+    class Store:
+        def known_paths(self): return {str(path)}
+        def status(self, candidate): return OPEN
+    window=Main()
+    window.root.setText(str(tmp_path))
+    monkeypatch.setattr(window,"review_store",lambda:Store())
+    window.restore_open_rows()
+    assert window.table.rowCount()==1
+    assert window.table.item(0,3).text()=="Recovered Title"
+    assert window.table.item(0,4).text()=="Timing"
+    assert window.table.item(0,7).text()==OPEN
+    window.close()
+
 def test_startup_loads_cached_result(tmp_path):
     from PySide6.QtWidgets import QApplication
     from PySide6.QtTest import QTest

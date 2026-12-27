@@ -381,7 +381,7 @@ class Main(QMainWindow):
         for row in range(self.table.rowCount()):
             path=self.table.item(row,0).data(Qt.UserRole)
             if self.results[path].status==OPEN:
-                self.table.item(row,6).setText(OPEN)
+                self.table.item(row,7).setText(OPEN)
                 if self.results[path].deviation_ms is None: self.table.item(row,5).setText("—")
 
     def review_store(self):
@@ -609,7 +609,7 @@ class Main(QMainWindow):
                 match = bool(match and path in self.results and review_required(
                     self.results[path], self.plans.get(path), self.cached_status(store, path)))
                 if path in self.results:
-                    self.table.item(row, 6).setToolTip(
+                    self.table.item(row, 7).setToolTip(
                         f'{self.cached_status(store, path)} · {blocking_reason(self.results[path], self.plans.get(path))}')
             self.table.setRowHidden(row, not match)
         self.refresh_stats()
@@ -1022,12 +1022,12 @@ class Main(QMainWindow):
             check = self.table.item(row, 0)
             item = self.results.get(check.data(Qt.UserRole)) if check else None
             if item:
-                self.table.item(row, 6).setText(item.status)
+                self.table.item(row, 7).setText(item.status)
                 if item.status in (MANUAL,OPEN):
-                    self.table.item(row, 6).setToolTip("")
-                    self.table.item(row, 3).setText(item.error_type)
-                    self.table.setItem(row, 4, NumericItem("—", -1))
+                    self.table.item(row, 7).setToolTip("")
+                    self.table.item(row, 4).setText(item.error_type)
                     self.table.setItem(row, 5, NumericItem("—", -1))
+                    self.table.setItem(row, 6, NumericItem(f"{item.confidence:.0%}", item.confidence))
         self.table.setSortingEnabled(sorting)
         self.counts = Counter(result.status for result in self.results.values())
         try:
