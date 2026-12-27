@@ -740,8 +740,11 @@ class Main(QMainWindow):
         if not filename:
             return
         from core import parse_txt
+        review_store = self.review_store()
+        self._review_known = review_store.known_paths()
+        self._review_status.clear()
 
-        fields = ["Interpret", "Titel", "TXT-Pfad", "Audiopfad", "Status", "Fehlertyp",
+        fields = ["Interpret", "Titel", "TXT-Pfad", "Audiopfad", "Status", "Manueller Prüfstatus", "Fehlertyp",
                   "Abweichung (ms)", "Sicherheit", "GAP (ms)", "BPM"]
         for metric in METRICS:
             fields.extend((f"{metric} Status", f"{metric} (ms)", f"{metric} Sicherheit", f"{metric} Details"))
@@ -758,7 +761,9 @@ class Main(QMainWindow):
                         gap = bpm = ""
                     row_data = {
                         "Interpret": result.artist, "Titel": result.title, "TXT-Pfad": result.path,
-                        "Audiopfad": result.audio, "Status": result.status, "Fehlertyp": result.error_type,
+                        "Audiopfad": result.audio, "Status": result.status,
+                        "Manueller Prüfstatus": self.cached_status(review_store, result.path),
+                        "Fehlertyp": result.error_type,
                         "Abweichung (ms)": "" if result.deviation_ms is None else result.deviation_ms,
                         "Sicherheit": result.confidence, "GAP (ms)": gap, "BPM": bpm,
                         "Analysedetails": result.detail,

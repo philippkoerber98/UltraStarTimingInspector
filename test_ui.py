@@ -76,6 +76,7 @@ def test_song_folder_button_and_csv_export(tmp_path, monkeypatch):
     window.root.setText(str(tmp_path))
     window.add_result(1,1,None,Result(str(path),"Artist","Song","GAP",420,.85,"Fehlerhaft",
         metrics={"GAP":{"state":"auffällig","ms":420,"confidence":.9},"Timing-Drift":{"state":"ok","ms":2}}))
+    window.review_store().set_status(str(path), "Manuell korrigiert")
     opened=[]
     monkeypatch.setattr(QDesktopServices,"openUrl",lambda url: opened.append(url.toLocalFile()))
     folder_button=window.table.cellWidget(0,1)
@@ -92,6 +93,7 @@ def test_song_folder_button_and_csv_export(tmp_path, monkeypatch):
     assert row["GAP (ms)"] and row["GAP Status"]=="auffällig"
     assert row["Abweichung (ms)"]=="420"
     assert row["GAP Details"]
+    assert row["Manueller Prüfstatus"]=="Manuell korrigiert"
     window.close()
 
 def test_repair_outcome_keeps_title_and_updates_correct_columns(tmp_path, monkeypatch):
