@@ -1,7 +1,8 @@
-"""Playback and in-memory GAP/BPM editing for a single local chart."""
+"""Playback and in-memory timing and note editing for a local chart."""
 from math import ceil
+from dataclasses import replace
 from design import theme, icon, button, row, label, Number
-from PySide6.QtWidgets import QFrame, QSizePolicy, QCheckBox
+from PySide6.QtWidgets import QFrame, QSizePolicy, QCheckBox, QSpinBox, QLineEdit
 from PySide6.QtGui import QShortcut, QKeySequence, QFont
 
 from PySide6.QtCore import QObject, QPointF, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from audio_analysis import cached_audio_features, decode
 from core import parse_txt
-from repair import digest, file_digest, save_manual_timing
+from repair import digest, file_digest, save_manual_timing, save_manual_chart
 from voice_structure import inspect_voice_structure
 
 
@@ -81,7 +82,13 @@ class Timeline(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def move_notes(self, point):
-        x, gap, bpm, stretch, scale = self.drag
+        if self.drag[0] == "note":
+            _, x, initial_beat, line, scale = self.drag
+            delta_ms = (point.x()-x)*1000/scale
+            delta_beats = round(delta_ms*self.editor.bpm.value()/15000)
+            self.editor.update_note(line, beat=initial_beat+delta_beats, remember=False)
+            return
+        _, x, gap, bpm, stretch, scale = self.drag
         delta = (point.x()-x)*1000/scale
         e = self.editor
         if stretch:
@@ -122,10 +129,24 @@ class Timeline(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton:
             e = self.editor
             target = self.target(event.position())
+            target_item = next((item for item in self.items(event.position().toPoint())
+                                if item.data(0) in ("note", "last")), None)
+            note_line = target_item.data(1) if target_item is not None else None
+            if note_line is not None:
+                e.select_note_by_line(note_line)
+                target = self.target(event.position())
             stretch = e.stretch.isChecked()
             if target and e.comparison.currentIndex()!=1:
+                if (note_line is not None and e.note_edit_mode.isChecked()
+                        and not stretch and e.get_selected_note()):
+                    note, _ = e.get_selected_note()
+                    self.drag = ("note", event.position().x(), note.beat, note.line,
+                                 self.pixels_per_second*self.transform().m11())
+                    self.viewport().setCursor(Qt.SizeHorCursor)
+                    event.accept()
+                    return
                 if not stretch or target in ("last","handle"):
-                    self.drag = (event.position().x(),e.gap.value(),e.bpm.value(),stretch,
+                    self.drag = ("timing", event.position().x(),e.gap.value(),e.bpm.value(),stretch,
                                  self.pixels_per_second*self.transform().m11())
                     self.viewport().setCursor(Qt.SizeHorCursor)
                 event.accept()
@@ -173,7 +194,10 @@ class TimingEditor(QDialog):
         self.first_beat = min(n.beat for n,_ in self.notes)
         self.end_beat = max(n.beat+n.length for n,_ in self.notes)
         self.original = (song.gap, song.bpm)
-        self.history = [self.original]
+        self.selected_note_line = None
+        self.original_note_state = self.clone_note_state(self.notes)
+        self.original_state = (self.original[0], self.original[1], self.original_note_state)
+        self.history = [self.original_state]
         self.history_index = 0
         self.adjusting = False
         self.duration = ceil(max(0, *(song.gap + 15000*(n.beat+n.length)/song.bpm for n in song.notes)))
@@ -182,6 +206,7 @@ class TimingEditor(QDialog):
         self.cursor = None
         self.loop_overlay = None
         self.note_items = []
+        self.note_line_to_item = {}
         self.setWindowTitle(f"Timing bearbeiten · {song.title}")
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
@@ -264,7 +289,52 @@ class TimingEditor(QDialog):
         spots.addWidget(self.legend)
         button(spots,"",lambda:self.zoom(1/1.5),"out","Verkleinern")
         button(spots,"",lambda:self.zoom(1.5),"in","Vergrößern")
+        self.conflict_row = row(layout)
+        self.conflict_count = label("Keine Notenüberlappungen", "quiet")
+        self.conflict_row.addWidget(self.conflict_count)
+        self.conflict_picker = QComboBox()
+        self.conflict_picker.setMinimumWidth(420)
+        self.conflict_picker.setToolTip("Auswahl springt zur überlappenden Note")
+        self.conflict_row.addWidget(self.conflict_picker, 1)
+        self.conflict_jump = button(self.conflict_row, "Zum Konflikt", self.jump_to_conflict, "search")
+        self.conflict_shortcut = button(self.conflict_row, "Vorherige Note kürzen", self.shorten_previous_note,
+                                        tip="Kürzt die vorherige Note derselben Stimme bis zum Anfang der ausgewählten Note.")
+        self.conflict_picker.activated.connect(lambda _: self.jump_to_conflict())
         layout.addWidget(self.timeline,1)
+        note_card = QFrame()
+        note_card.setObjectName("card")
+        note_layout = QVBoxLayout(note_card)
+        note_layout.setContentsMargins(10, 7, 10, 7)
+        note_layout.setSpacing(5)
+        edit_row = row(note_layout, 6)
+        self.selected_note_label = label("Keine Note ausgewählt", "quiet")
+        edit_row.addWidget(self.selected_note_label)
+        edit_row.addWidget(label("Start Beat"))
+        self.note_start = QSpinBox()
+        self.note_start.setRange(-1000000, 1000000)
+        self.note_start.setFixedWidth(105)
+        edit_row.addWidget(self.note_start)
+        edit_row.addWidget(label("Länge"))
+        self.note_length = QSpinBox()
+        self.note_length.setRange(1, 1000000)
+        self.note_length.setFixedWidth(95)
+        self.note_length.setSuffix(" Beats")
+        edit_row.addWidget(self.note_length)
+        edit_row.addWidget(label("Text"))
+        self.note_text = QLineEdit()
+        self.note_text.setPlaceholderText("Silben-/Worttext der ausgewählten Note")
+        edit_row.addWidget(self.note_text, 1)
+        self.apply_note_button = button(edit_row, "Notenänderung übernehmen", self.apply_note_edit, "check")
+        self.delete_note_button = button(edit_row, "Notenzeile entfernen", self.delete_selected_note, "minus")
+        mode_row = row(note_layout, 6)
+        self.note_edit_mode = QCheckBox("Einzelne Note durch Ziehen verschieben")
+        self.note_edit_mode.setToolTip("Aktiviert Verschieben der ausgewählten Note durch Ziehen. Ohne diese Option verschiebt Ziehen weiterhin das gesamte Timing.")
+        mode_row.addWidget(self.note_edit_mode)
+        mode_row.addStretch()
+        mode_row.addWidget(label("Notenbearbeitung bleibt Vorschau bis zum bestätigten Speichern.", "quiet"))
+        layout.addWidget(note_card)
+        for control in (self.note_start, self.note_length, self.note_text, self.apply_note_button, self.delete_note_button):
+            control.setEnabled(False)
         self.position=QSlider(Qt.Horizontal)
         self.position.setAccessibleName("Abspielposition")
         self.position.setMinimumHeight(17)
@@ -580,20 +650,37 @@ class TimingEditor(QDialog):
         self.comparison.setItemData(self.comparison.count()-1, row, Qt.ItemDataRole.UserRole)
 
     def update_actions(self):
+        if not hasattr(self, "history") or not hasattr(self, "undo"):
+            return
         self.undo.setEnabled(self.history_index > 0)
         self.redo.setEnabled(self.history_index < len(self.history)-1)
-        self.save.setEnabled(self.history[self.history_index] != self.original and self.comparison.currentIndex()!=1)
+        self.save.setEnabled(self.history[self.history_index] != self.original_state
+                             and self.comparison.currentIndex()!=1)
+        selected = self.get_selected_note() is not None
+        for control in (self.note_start, self.note_length, self.note_text, self.apply_note_button,
+                        self.delete_note_button):
+            control.setEnabled(selected and self.comparison.currentIndex()!=1)
+        self.conflict_shortcut.setEnabled(self.previous_overlapping_note() is not None
+                                          and self.comparison.currentIndex()!=1)
+
+    @staticmethod
+    def clone_note_state(notes):
+        return tuple((replace(note), voice) for note, voice in notes)
+
+    def capture_state(self):
+        return self.gap.value(), self.bpm.value(), self.clone_note_state(self.notes)
 
     def record(self, *_):
         if self.adjusting:
             return
-        pair = self.gap.value(), self.bpm.value()
-        if pair != self.history[self.history_index]:
-            self.history[self.history_index+1:] = [pair]
+        state = self.capture_state()
+        if state != self.history[self.history_index]:
+            self.history[self.history_index+1:] = [state]
             self.history_index += 1
         self.comparison.setCurrentIndex(0)
         self.describe_preview()
         self.draw_notes()
+        self.update_actions()
 
     def set_values(self, gap, bpm, *, remember=True):
         self.adjusting = True
@@ -606,12 +693,168 @@ class TimingEditor(QDialog):
             self.comparison.setCurrentIndex(0)
             self.describe_preview()
             self.draw_notes()
+            self.update_actions()
 
     def history_move(self, delta):
         index = self.history_index + delta
         if 0 <= index < len(self.history):
             self.history_index = index
-            self.set_values(*self.history[index], remember=False)
+            gap, bpm, notes = self.history[index]
+            self.notes = self.clone_note_state(notes)
+            self.adjusting = True
+            self.gap.setValue(gap)
+            self.bpm.setValue(bpm)
+            self.adjusting = False
+            if self.selected_note_line not in {note.line for note, _ in self.notes}:
+                self.selected_note_line = None
+            self.comparison.setCurrentIndex(0)
+            self.describe_preview()
+            self.draw_notes()
+            self.update_actions()
+
+    def get_selected_note(self):
+        return next(((note, voice) for note, voice in self.notes
+                     if note.line == self.selected_note_line), None)
+
+    def select_note_by_line(self, line):
+        selected = next(((note, voice) for note, voice in self.notes if note.line == line), None)
+        if not selected:
+            return
+        note, voice = selected
+        self.selected_note_line = line
+        self.note_start.setValue(note.beat)
+        self.note_length.setValue(max(1, note.length))
+        self.note_text.setText(note.text.rstrip())
+        self.update_selected_note_label()
+        self.draw_notes()
+        self.update_actions()
+
+    def update_selected_note_label(self):
+        selected = self.get_selected_note()
+        if not selected:
+            self.selected_note_label.setText("Keine Note ausgewählt")
+            return
+        note, voice = selected
+        self.note_start.setValue(note.beat)
+        self.note_length.setValue(max(1, note.length))
+        self.note_text.setText(note.text.rstrip())
+        start_ms = self.gap.value() + 15000*note.beat/self.bpm.value()
+        self.selected_note_label.setText(f"P{voice} · TXT-Zeile {note.line} · {self.time_label(start_ms)} · Tonhöhe {note.pitch}")
+
+    def update_note(self, line, *, beat=None, length=None, text=None, remember=True):
+        updated = []
+        found = False
+        for note, voice in self.notes:
+            if note.line == line:
+                found = True
+                note = replace(note,
+                    beat=note.beat if beat is None else int(beat),
+                    length=note.length if length is None else int(length),
+                    text=note.text if text is None else text)
+            updated.append((note, voice))
+        if not found:
+            return False
+        self.notes = updated
+        if remember:
+            self.record()
+        self.select_note_by_line(line)
+        return True
+
+    def apply_note_edit(self):
+        if self.selected_note_line is not None:
+            selected = self.get_selected_note()
+            text = self.note_text.text()
+            if selected and text == selected[0].text.rstrip():
+                text = selected[0].text
+            self.update_note(self.selected_note_line, beat=self.note_start.value(),
+                             length=self.note_length.value(), text=text)
+
+    def delete_selected_note(self):
+        if self.selected_note_line is None:
+            return
+        line = self.selected_note_line
+        self.notes = [(note, voice) for note, voice in self.notes if note.line != line]
+        self.selected_note_line = None
+        self.selected_note_label.setText(f"Notenzeile {line} aus der Vorschau entfernt")
+        self.record()
+        self.update_actions()
+
+    def previous_overlapping_note(self):
+        selected = self.get_selected_note()
+        if not selected:
+            return None
+        note, voice = selected
+        candidates = [(previous, previous_voice) for previous, previous_voice in self.notes
+                      if previous_voice == voice and previous.beat < note.beat
+                      and previous.beat + previous.length > note.beat]
+        return max(candidates, key=lambda pair: (pair[0].beat, pair[0].line), default=None)
+
+    def shorten_previous_note(self):
+        selected = self.get_selected_note()
+        previous = self.previous_overlapping_note()
+        if not selected or not previous:
+            return
+        note, _ = selected
+        previous_note, _ = previous
+        new_length = note.beat - previous_note.beat
+        if new_length <= 0:
+            self.message.setText("Die vorherige Note beginnt am selben oder nach dem aktuellen Einsatz und kann nicht sinnvoll gekürzt werden.")
+            return
+        self.update_note(previous_note.line, length=new_length)
+        self.select_note_by_line(note.line)
+
+    def conflicting_notes(self):
+        conflicts = []
+        by_voice = {}
+        for note, voice in self.notes:
+            by_voice.setdefault(voice, []).append(note)
+        for voice, notes in by_voice.items():
+            ordered = sorted(notes, key=lambda note: (note.beat, note.line))
+            active = []
+            for note in ordered:
+                active = [previous for previous in active if previous.beat + previous.length > note.beat]
+                for previous in active:
+                    start_ms = self.gap.value() + 15000*note.beat/self.bpm.value()
+                    end_ms = self.gap.value() + 15000*min(previous.beat+previous.length,
+                                                          note.beat+note.length)/self.bpm.value()
+                    conflicts.append((voice, previous.line, note.line, start_ms, end_ms))
+                active.append(note)
+        return conflicts
+
+    def refresh_conflicts(self):
+        conflicts = self.conflicting_notes()
+        self.conflict_picker.blockSignals(True)
+        self.conflict_picker.clear()
+        self.conflict_picker.addItem("Alle erkannten Überlappungen", None)
+        for voice, previous_line, line, start_ms, end_ms in conflicts:
+            self.conflict_picker.addItem(
+                f"P{voice} · Zeile {previous_line} ↔ {line} · {self.time_label(start_ms)}–{self.time_label(end_ms)}",
+                (previous_line, line, start_ms))
+        self.conflict_picker.blockSignals(False)
+        self.conflict_count.setText(f"{len(conflicts)} Notenüberlappung(en) · rot markiert" if conflicts
+                                    else "Keine Notenüberlappungen")
+        self.conflict_shortcut.setEnabled(self.previous_overlapping_note() is not None
+                                          and self.comparison.currentIndex()!=1)
+
+    def jump_to_conflict(self):
+        data = self.conflict_picker.currentData()
+        if not data:
+            return
+        previous_line, line, start_ms = data
+        self.select_note_by_line(line)
+        self.seek(round(start_ms))
+        x = self.scale_ms(start_ms)
+        self.timeline.ensureVisible(x, 0, 100, self.scene.height(), 80, 0)
+
+    def note_edit_summary(self):
+        original = {note.line: note for note, _ in self.original_note_state}
+        edited = {note.line: note for note, _ in self.notes}
+        removed = len(set(original) - set(edited))
+        changed = sum((note.kind, note.beat, note.length, note.pitch, note.text) !=
+                      (original[line].kind, original[line].beat, original[line].length,
+                       original[line].pitch, original[line].text)
+                      for line, note in edited.items() if line in original)
+        return changed, removed
 
     def scale_ms(self, milliseconds):
         return milliseconds * self.timeline.pixels_per_second / 1000
@@ -664,7 +907,12 @@ class TimingEditor(QDialog):
         self.note_items.clear()
         gap, bpm = (self.original if self.comparison.currentIndex()==1 else (self.gap.value(), self.bpm.value()))
         palette = ("#65D7EA", "#FFA5BE", "#73E9BC", "#FFC46B")
+        if self.notes:
+            self.first_beat = min(note.beat for note, _ in self.notes)
+            self.end_beat = max(note.beat + note.length for note, _ in self.notes)
         lanes = {voice: i for i, voice in enumerate(sorted({voice for _, voice in self.notes}))}
+        conflicts = self.conflicting_notes() if self.notes else []
+        conflicted_lines = {line for _, a, b, _, _ in conflicts for line in (a, b)}
         end = self.scale_ms(self.duration)
         left = 0
         for note, voice in self.notes:
@@ -672,8 +920,9 @@ class TimingEditor(QDialog):
             width = max(2, self.scale_ms(15000*note.length/bpm))
             left, end = min(left, x), max(end, x+width)
             y = 163 + 54*lanes[voice] + (11-note.pitch % 12)
-            color = QColor(palette[lanes[voice] % len(palette)])
-            rect = self.scene.addRect(x, y, width, 15, QPen(Qt.PenStyle.NoPen), QBrush(color))
+            color = QColor("#FF5A6F" if note.line in conflicted_lines else palette[lanes[voice] % len(palette)])
+            border = QColor("#FFCCD2" if note.line in conflicted_lines else "#F3F7FC")
+            rect = self.scene.addRect(x, y, width, 15, QPen(border, 1.2), QBrush(color))
             label = self.scene.addSimpleText(note.text)
             label.setBrush(QBrush(color))
             label.setPos(x, 142+54*lanes[voice])
@@ -686,7 +935,11 @@ class TimingEditor(QDialog):
             kind="last" if note.beat+note.length==self.end_beat else "note"
             rect.setData(0,kind)
             label.setData(0,kind)
+            rect.setData(1, note.line)
+            label.setData(1, note.line)
+            rect.setZValue(3 if note.line == self.selected_note_line else 1)
             self.note_items += [rect, label]
+            self.note_line_to_item[note.line] = rect
         if self.stretch.isChecked() and self.comparison.currentIndex()!=1:
             edge=self.scale_ms(gap+15000*self.end_beat/bpm)
             half=7/self.timeline.transform().m11()
@@ -704,6 +957,9 @@ class TimingEditor(QDialog):
         self.scene.setSceneRect(left-150, 0, end-left+165, 165+52*len(lanes))
         if self.cursor:
             self.cursor.setLine(0, 0, 0, self.scene.height())
+        self.refresh_conflicts()
+        if self.selected_note_line is not None:
+            self.update_selected_note_label()
 
     def zoom(self, factor):
         if .25 <= self.timeline.transform().m11()*factor <= 18:
@@ -805,15 +1061,24 @@ class TimingEditor(QDialog):
     def save_timing(self):
         if self.comparison.currentIndex()==1: return False
         gap, bpm = self.gap.value(), self.bpm.value()
+        changed_notes, removed_notes = self.note_edit_summary()
+        conflicts = len(self.conflicting_notes())
         message = (f"GAP {self.original[0]:g} → {gap:g} ms\n"
                    f"BPM {self.original[1]:.9f} → {bpm:.9f}\n\n"
+                   + (f"Noten geändert: {changed_notes} · entfernt: {removed_notes}\n"
+                      f"Verbleibende Überlappungen: {conflicts}\n\n" if changed_notes or removed_notes else "")
                    + ("Mit Backup speichern und Prüfung offen lassen?" if self.keep_open.isChecked() else "Mit Backup speichern und als korrigiert markieren?"))
         if QMessageBox.question(self, "Manuell speichern", message,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         try:
-            status, details, _ = save_manual_timing(self.root, self.backup_root, self.path,
-                                                   self.snapshot, gap, bpm, confirmed=True)
+            if changed_notes or removed_notes:
+                status, details, _ = save_manual_chart(
+                    self.root, self.backup_root, self.path, self.snapshot, gap, bpm,
+                    self.notes, confirmed=True)
+            else:
+                status, details, _ = save_manual_timing(self.root, self.backup_root, self.path,
+                                                       self.snapshot, gap, bpm, confirmed=True)
             if status == "Repariert":
                 self.saved.emit(str(self.path), details)
                 self.accept()

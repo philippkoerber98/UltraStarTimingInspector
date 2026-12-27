@@ -94,3 +94,74 @@ def test_structure_popup_shows_readable_line_diagnostics(tmp_path):
     assert "Die App ergänzt oder ändert hier nichts." in editor.structure_report
     editor.close()
     app.processEvents()
+
+
+def test_note_overlap_highlight_jump_shorten_and_edit_preview(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from timing_editor import TimingEditor
+
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "overlap.txt"
+    original = ("#TITLE:Overlap\n#ARTIST:Demo\n#BPM:120\n#GAP:0\n"
+                "P1\n: 0 10 5 previous\n: 6 4 7 next\n"
+                "P2\n: 2 3 12 other voice\nE\n").encode()
+    path.write_bytes(original)
+    editor = TimingEditor(tmp_path, tmp_path / "backups", path)
+    assert len(editor.conflicting_notes()) == 1
+    assert editor.conflict_picker.count() == 2
+    assert editor.note_line_to_item[6].brush().color().name() == "#ff5a6f"
+    assert editor.note_line_to_item[9].brush().color().name() != "#ff5a6f"
+
+    editor.conflict_picker.setCurrentIndex(1)
+    editor.jump_to_conflict()
+    assert editor.selected_note_line == 7
+    editor.shorten_previous_note()
+    assert next(n for n, _ in editor.notes if n.line == 6).length == 6
+    assert not editor.conflicting_notes()
+
+    editor.select_note_by_line(7)
+    editor.note_start.setValue(8)
+    editor.note_length.setValue(7)
+    editor.note_text.setText("edited text")
+    editor.apply_note_edit()
+    changed = next(n for n, _ in editor.notes if n.line == 7)
+    assert (changed.beat, changed.length, changed.text) == (8, 7, "edited text")
+    editor.delete_selected_note()
+    assert all(n.line != 7 for n, _ in editor.notes)
+    editor.undo.click()
+    assert any(n.line == 7 and n.text == "edited text" for n, _ in editor.notes)
+    assert path.read_bytes() == original
+    editor.close()
+    app.processEvents()
+
+
+def test_note_edit_save_uses_confirmation_backup_and_restore(tmp_path, monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from repair import backups_for, restore
+    from timing_editor import TimingEditor
+    from core import parse_txt
+
+    app = QApplication.instance() or QApplication([])
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    path = songs / "save-note.txt"
+    raw = b"#TITLE:Save note\n#ARTIST:Demo\n#BPM:120\n#GAP:75\n: 0 4 0 original\nE\n"
+    path.write_bytes(raw)
+    backups = tmp_path / "backups"
+    editor = TimingEditor(songs, backups, path)
+    editor.select_note_by_line(5)
+    editor.note_start.setValue(2)
+    editor.note_length.setValue(8)
+    editor.note_text.setText("updated")
+    editor.apply_note_edit()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    assert editor.save_timing() is True
+    saved = parse_txt(path)
+    assert (saved.notes[0].beat, saved.notes[0].length, saved.notes[0].text) == (2, 8, "updated")
+    manifest, _ = next(backups_for(path, backups))
+    restore(songs, manifest, confirmed=True)
+    assert path.read_bytes() == raw
+    editor.close()
+    app.processEvents()

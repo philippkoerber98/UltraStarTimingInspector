@@ -25,6 +25,7 @@ The application uses Python, PySide6, PyTorch/TorchAudio, Demucs, FFmpeg, NumPy,
 - A folder button in each table row opens the directory containing that song's TXT file.
 - **Export CSV** saves all loaded results, TXT/audio paths, status, timing deviation, confidence, current TXT GAP/BPM values, per-error-type metrics, and any repair approvals. Filtered-out rows are included.
 - Timing editor with waveform, optional isolated vocal track, note display, playback, looping, playback-speed options, and immediate GAP/BPM preview. Its folder button opens the song directory.
+- Note overlaps are highlighted in red with jump-to-conflict navigation. In the editor, notes can be moved, extended or shortened, deleted, and their text can be edited. The previous note can be shortened to the selected note's onset. Note edits remain a preview until explicitly confirmed, then use an outside-library backup and post-write validation.
 - Guided manual review with persistent review status and resume support.
 - GAP and drift correction proposals with independent verification. Automatic repairs are limited to approved findings. Changes require confirmation and use backups, atomic writes, and restore support.
 - Duet structure inspection and manually confirmed duet markers. The application does not invent note positions or lyrics.

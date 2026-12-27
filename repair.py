@@ -1,5 +1,5 @@
 """Read-only GAP verification and explicitly confirmed TXT transactions."""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import file_digest as hash_file, sha256
 import json
 import math
@@ -51,6 +51,8 @@ class Plan:
     p2_name: str = "Stimme 2"
     p1_header_present: bool = False
     p2_header_present: bool = False
+    manual_note_changes: int = 0
+    manual_note_deletions: int = 0
 
     @property
     def accepted(self):
@@ -435,6 +437,127 @@ def save_manual_timing(root, backup_root, source, expected_hash, gap, bpm, *, co
     return commit_chart(root, backup_root, path, raw, corrected, plan, check)
 
 
+def manual_chart_bytes(raw, original, edited_notes, gap, bpm):
+    """Apply manual note edits by original TXT line while preserving untouched bytes."""
+    original_by_line = {note.line: note for note in original.notes or []}
+    edited_by_line = {}
+    for note, voice in edited_notes:
+        if note.line not in original_by_line or note.line in edited_by_line:
+            raise ValueError("Notenbearbeitung enthält eine unbekannte oder doppelte Zeilenzuordnung.")
+        edited_by_line[note.line] = note
+
+    if raw.startswith(b"\xff\xfe\x00\x00"):
+        bom, encoding = raw[:4], "utf-32-le"
+    elif raw.startswith(b"\x00\x00\xfe\xff"):
+        bom, encoding = raw[:4], "utf-32-be"
+    elif raw.startswith(b"\xff\xfe"):
+        bom, encoding = raw[:2], "utf-16-le"
+    elif raw.startswith(b"\xfe\xff"):
+        bom, encoding = raw[:2], "utf-16-be"
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        bom, encoding = raw[:3], "utf-8"
+    else:
+        bom = b""
+        try:
+            raw.decode("utf-8")
+            encoding = "utf-8"
+        except UnicodeDecodeError:
+            encoding = "cp1252"
+    content = raw[len(bom):].decode(encoding)
+    note_line = re.compile(r"^([ \t]*)([^\s#])([ \t]+)(-?\d+)([ \t]+)(-?\d+)([ \t]+)(-?\d+)([ \t]*)(.*)$")
+    output = []
+    seen = set()
+    for line_number, line in enumerate(content.splitlines(keepends=True), 1):
+        note = edited_by_line.get(line_number)
+        if line_number not in original_by_line:
+            output.append(line)
+            continue
+        seen.add(line_number)
+        if note is None:
+            continue
+        if note.length <= 0:
+            raise ValueError(f"Notenzeile {line_number} hat eine ungültige Länge.")
+        ending = ""
+        body = line
+        if body.endswith("\r\n"):
+            body, ending = body[:-2], "\r\n"
+        elif body.endswith(("\n", "\r")):
+            body, ending = body[:-1], body[-1:]
+        match = note_line.fullmatch(body)
+        if not match:
+            raise ValueError(f"Notenzeile {line_number} kann nicht verlustfrei bearbeitet werden.")
+        if (note.kind, note.beat, note.length, note.pitch, note.text) == (
+                original_by_line[line_number].kind, original_by_line[line_number].beat,
+                original_by_line[line_number].length, original_by_line[line_number].pitch,
+                original_by_line[line_number].text):
+            output.append(line)
+            continue
+        indent, kind, sep1, _, sep2, _, sep3, _, sep_text, _ = match.groups()
+        new_line = (f"{indent}{note.kind}{sep1}{note.beat}{sep2}{note.length}{sep3}{note.pitch}"
+                    f"{sep_text}{note.text}{ending}")
+        output.append(new_line)
+    if seen != set(original_by_line):
+        raise ValueError("TXT-Zeilennummern haben sich seit dem Einlesen geändert.")
+    corrected = bom + "".join(output).encode(encoding)
+    return manual_timing_bytes(corrected, gap, bpm, original)
+
+
+def save_manual_chart(root, backup_root, source, expected_hash, gap, bpm, edited_notes, *, confirmed=False):
+    if not confirmed:
+        raise PermissionError("Manuelle Chart-Änderung wurde nicht bestätigt.")
+    path = song_path(root, source)
+    raw = path.read_bytes()
+    if digest(raw) != expected_hash:
+        raise ValueError("Die TXT wurde seit dem Öffnen geändert. Bitte öffne den Editor erneut.")
+    original = parse_txt(path)
+    edited_notes = tuple((replace(note), voice) for note, voice in edited_notes)
+    corrected = manual_chart_bytes(raw, original, edited_notes, gap, bpm)
+    if raw == corrected:
+        return "Unverändert", "", None
+    original_issues = set(structural_issues(original, include_uncertain=False))
+    expected_notes = [(note.kind, note.beat, note.length, note.pitch, note.text, note.voice)
+                      for note, _ in edited_notes]
+    original_by_line = {note.line: note for note in original.notes or []}
+    edited_by_line = {note.line: note for note, _ in edited_notes}
+    note_changes = sum((note.kind, note.beat, note.length, note.pitch, note.text) !=
+                       (original_by_line[line].kind, original_by_line[line].beat,
+                        original_by_line[line].length, original_by_line[line].pitch,
+                        original_by_line[line].text)
+                       for line, note in edited_by_line.items())
+    note_deletions = len(set(original_by_line) - set(edited_by_line))
+    from voice_structure import inspect_voice_structure
+    original_voice_info = inspect_voice_structure(original)
+    original_overlaps = _voice_overlap_count(original.notes or [], original_voice_info.note_voices)
+
+    def check(chart):
+        actual_notes = [(note.kind, note.beat, note.length, note.pitch, note.text, note.voice)
+                        for note in chart.notes or []]
+        if actual_notes != expected_notes:
+            raise ValueError("Notenpositionen, Längen, Tonhöhen, Texte oder Stimmen stimmen nach dem Schreiben nicht.")
+        if ((chart.artist, chart.title, chart.audio, chart.voice_names) !=
+                (original.artist, original.title, original.audio, original.voice_names)):
+            raise ValueError("Metadaten oder Audioreferenz wurden unerwartet verändert.")
+        if chart.parse_warnings and not set(chart.parse_warnings).issubset(set(original.parse_warnings)):
+            raise ValueError("Die Änderung hat neue nicht lesbare TXT-Zeilen erzeugt.")
+        voice_info = inspect_voice_structure(chart)
+        if _voice_overlap_count(chart.notes or [], voice_info.note_voices) > original_overlaps:
+            raise ValueError("Die Änderung hat zusätzliche stimminterne Notenüberlappungen erzeugt.")
+        if not math.isclose(chart.bpm, bpm, rel_tol=0, abs_tol=5.1e-10):
+            raise ValueError("BPM stimmt nach dem Schreiben nicht mit der Vorschau überein.")
+        if not math.isclose(chart.gap, gap, rel_tol=0, abs_tol=5.1e-7):
+            raise ValueError("GAP stimmt nach dem Schreiben nicht mit der Vorschau überein.")
+        new_issues = set(structural_issues(chart, include_uncertain=False)) - original_issues
+        if new_issues:
+            raise ValueError("Die Änderung erzeugt neue Strukturprobleme: " + ", ".join(sorted(new_issues)))
+
+    audio = original.audio
+    plan = Plan(str(path), original.title, old_gap=original.gap, new_gap=gap,
+                old_bpm=original.bpm, new_bpm=bpm, txt_hash=expected_hash, kind=MANUAL,
+                audio_path=str(audio) if audio else "", audio_hash=file_digest(audio) if audio else "",
+                manual_note_changes=note_changes, manual_note_deletions=note_deletions)
+    return commit_chart(root, backup_root, path, raw, corrected, plan, check)
+
+
 def _insert_text_lines(raw, lines_to_insert):
     """Insert ASCII UltraStar lines while preserving every original byte."""
     if raw.startswith(b"\xff\xfe\x00\x00"):
@@ -641,7 +764,9 @@ def commit_chart(root, backup_root, path, raw, corrected, current, check):
     atomic_write(folder/"original.txt", raw)
     record = dict(path=str(path), original_hash=digest(raw), corrected_hash=digest(corrected),
                   old_gap=current.old_gap, new_gap=current.new_gap, mode=mode,
-                  kind=current.kind, old_bpm=current.old_bpm, new_bpm=current.new_bpm)
+                  kind=current.kind, old_bpm=current.old_bpm, new_bpm=current.new_bpm,
+                  manual_note_changes=current.manual_note_changes,
+                  manual_note_deletions=current.manual_note_deletions)
     atomic_write(folder/"manifest.json", json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"))
     if (folder/"original.txt").read_bytes() != raw:
         raise OSError("Backup konnte nicht verifiziert werden.")

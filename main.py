@@ -1068,6 +1068,11 @@ class Main(QMainWindow):
         if record.get("kind") == DUET:
             question = (f'{Path(path).stem}\n\nP1/P2-Stimmwechsel und ergänzte Stimmheader aus dem Backup '
                         "wiederherstellen?")
+        elif record.get("kind") == MANUAL and (record.get("manual_note_changes") or record.get("manual_note_deletions")):
+            question = (f'{Path(path).stem}\n\nManuelle Notenänderungen '
+                        f'({record.get("manual_note_changes", 0)} geändert, '
+                        f'{record.get("manual_note_deletions", 0)} entfernt) und die gespeicherten '
+                        "GAP/BPM-Werte aus dem Backup wiederherstellen?")
         else:
             bpm = ""
             if record.get("kind") in {DRIFT, MANUAL}:
