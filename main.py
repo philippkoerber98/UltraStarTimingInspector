@@ -81,17 +81,20 @@ class ScanThread(QThread):
     progress = Signal(int, int, object, object)
     outcome = Signal(str, str, bool)
 
-    def __init__(self, root, tolerance, parent=None, cached=False):
+    def __init__(self, root, tolerance, parent=None, cached=False, only_paths=None, force_paths=None):
         super().__init__(parent)
         self.root = root
         self.tolerance = tolerance
         self.cached = cached
+        self.only_paths = only_paths
+        self.force_paths = force_paths
         self.control = {"paused": False, "cancel": False}
+        self.stale_paths = set()
 
     def run(self):
         if self.cached:
             try:
-                from core import analysis_cache_key, parse_txt, db_path
+                from core import analysis_cache_key, cache_latest_for_path, parse_txt, db_path
                 import sqlite3, json
                 from contextlib import closing
                 database = db_path(self.root)
@@ -125,6 +128,10 @@ class ScanThread(QThread):
                                     result=versions.get(key)
                                 except (OSError, ValueError):
                                     continue
+                                if result is None:
+                                    result=cache_latest_for_path(self.root,Path(path))
+                                    if result is not None:
+                                        self.stale_paths.add(result.path)
                                 if result:
                                     self.progress.emit(index,len(entries),None,result)
                 self.outcome.emit("", "", self.control["cancel"])
@@ -141,7 +148,8 @@ class ScanThread(QThread):
             handler = logging.FileHandler(folder / "ablauf.log", encoding="utf-8")
             handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
             logger.addHandler(handler)
-            results = run_scan(self.root, self.tolerance, self.progress.emit, self.control)
+            results = run_scan(self.root, self.tolerance, self.progress.emit, self.control,
+                               only_paths=self.only_paths, force_paths=self.force_paths)
             cancelled = self.control["cancel"]
             if results:
                 export_report(results, folder / "analyse", complete=not cancelled)
@@ -197,6 +205,7 @@ class Main(QMainWindow):
         self.root = QLineEdit(last or str(default_root))
         self.complete = False
         self._review_status = {}
+        self.stale_paths = set()
         self._review_known = set()
         self.setMinimumSize(900, 580)
         theme(self)
@@ -298,6 +307,7 @@ class Main(QMainWindow):
         actions.addWidget(self.stats, 1)
         self.details_button = button(actions, "Details", lambda: self.detailbox.setVisible(not self.detailbox.isVisible()))
         self.csv_button = button(actions, "CSV exportieren", self.export_table_csv, "export")
+        self.reanalyze_button = button(actions, "Song erneut analysieren", self.reanalyze_selected, "wave")
         self.verify_repairs = button(actions, "Reparatur prüfen", self.verify_selected, "check",
                                      "Prüft, ob die ausgewählten Songs automatisch korrigiert werden können. Schreibt keine Songdateien.")
         self.edit_timing = button(actions, "Timing bearbeiten", self.open_timing_editor, "edit")
@@ -415,7 +425,7 @@ class Main(QMainWindow):
     def load_cached_results(self):
         if self.thread or self.repair_thread:
             return
-        from core import analysis_cache_key, cache_get, discover, parse_txt
+        from core import analysis_cache_key, cache_get, cache_latest_for_path, discover, parse_txt
         root = self.current_root()
         self.results.clear()
         self.counts.clear()
@@ -428,17 +438,57 @@ class Main(QMainWindow):
                 try:
                     song = parse_txt(path)
                     result = cache_get(root, analysis_cache_key(song, self.tol.value()))
+                    stale = result is None
+                    if stale:
+                        result = cache_latest_for_path(root, path)
                 except (OSError, ValueError):
                     continue
                 if result:
                     loaded += 1
                     self.add_result(loaded, loaded, None, result)
+                    if stale:
+                        self.stale_paths.add(result.path)
+                        self.refresh_stale_row(result.path)
             self.restore_open_rows()
         finally:
             self._loading_cached = False
             self.table.setSortingEnabled(True)
         self.apply_filter()
         self.report_status.setText(f"{loaded} gespeicherte Ergebnisse geladen")
+        self.refresh_stats()
+
+    def refresh_stale_row(self, path):
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item and item.data(Qt.UserRole) == path:
+                status = self.table.item(row, 7)
+                status.setText("Analyse veraltet")
+                status.setToolTip("TXT- oder Audiodatei wurde seit der letzten Analyse geändert. Song auswählen und einzeln neu analysieren.")
+                status.setForeground(QColor("#F2C281"))
+                break
+
+    def reanalyze_selected(self):
+        if self.thread or self.repair_thread:
+            return
+        paths = self.chosen_paths()
+        if len(paths) != 1:
+            QMessageBox.information(self, "Song erneut analysieren", "Bitte wähle genau einen Song über seine Checkbox aus.")
+            return
+        path = paths[0]
+        chart = Path(path)
+        if not chart.is_file():
+            QMessageBox.warning(self, "Song erneut analysieren", "Die TXT-Datei wurde nicht gefunden. Aktualisiere die Songliste.")
+            return
+        self.progress.setRange(0, 0)
+        self.report_status.setText(f"Einzelsong wird analysiert · {chart.stem}")
+        self._loading_cached = True
+        self.thread = ScanThread(self.current_root(), self.tol.value(), self,
+                                 only_paths={path}, force_paths={path})
+        self.thread.progress.connect(self.add_result)
+        self.thread.outcome.connect(self.finished)
+        self.thread.finished.connect(self.thread_finished)
+        self.thread.start()
+        self.refresh_controls()
         self.refresh_stats()
 
     def start_manual_review(self, start_path=None):
@@ -509,6 +559,7 @@ class Main(QMainWindow):
         self.settings.write_text(str(path), encoding="utf-8")
         self._review_status.clear()
         self._review_known = self.review_store().known_paths()
+        self.stale_paths.clear()
         if self.selection_root != path:
             self.selection.clear()
             self.selection_root = path
@@ -545,7 +596,12 @@ class Main(QMainWindow):
             self.refresh_controls()
 
     def add_result(self, number, total, eta, result):
+        for existing_row in range(self.table.rowCount() - 1, -1, -1):
+            item = self.table.item(existing_row, 0)
+            if item and item.data(Qt.UserRole) == result.path:
+                self.table.removeRow(existing_row)
         self.results[result.path] = result
+        self.stale_paths.discard(result.path)
         self.counts[result.status] += 1
         self.eta = eta
         self.progress.setRange(0, total)
@@ -583,6 +639,10 @@ class Main(QMainWindow):
             values[-1].setText("Reparatur verifiziert" if plan.accepted else "Manuell prüfen")
             values[-1].setToolTip(self.plan_summary(plan))
             values[-1].setForeground(QColor("#66E3C6" if plan.accepted else "#F2C281"))
+        if result.path in self.stale_paths:
+            values[-1].setText("Analyse veraltet")
+            values[-1].setToolTip("TXT- oder Audiodatei wurde seit der letzten Analyse geändert. Song auswählen und einzeln neu analysieren.")
+            values[-1].setForeground(QColor("#F2C281"))
         for column, item in enumerate(values, 2):
             self.table.setItem(row, column, item)
         self.table.setSortingEnabled(sorting)
@@ -646,9 +706,29 @@ class Main(QMainWindow):
         self.verify_repairs.setEnabled(bool(active) and not running)
         self.review_start.setVisible(self.manual_only.isChecked())
         self.stats.setText(f"{len(visible):,} von {len(self.results):,} Songs  ·  {active} ausgewählt".replace(",", "."))
+        if active == 1:
+            item = next(item for item in visible if item.checkState() == Qt.Checked)
+            self.check_result_freshness(item.data(Qt.UserRole))
+        self.reanalyze_button.setEnabled(active == 1 and not running)
         if self.thread and self.eta is not None and not self.thread.control["paused"]:
             minutes, seconds = divmod(round(self.eta), 60)
             self.stats.setText(self.stats.text()+f"  ·  Restzeit {minutes} min {seconds:02d} s")
+
+    def check_result_freshness(self, path):
+        if path in self.stale_paths or path not in self.results:
+            return
+        result = self.results[path]
+        if result.error_type in {"Audioanalyse", "Audio fehlt", "Lesefehler"}:
+            return
+        try:
+            from core import analysis_cache_key, cache_get, parse_txt
+            current = parse_txt(Path(path))
+            up_to_date = cache_get(self.current_root(), analysis_cache_key(current, self.tol.value()))
+        except (OSError, ValueError):
+            up_to_date = None
+        if up_to_date is None:
+            self.stale_paths.add(path)
+            self.refresh_stale_row(path)
 
     def refresh_controls(self):
         running = self.thread is not None or self.repair_thread is not None
@@ -676,7 +756,10 @@ class Main(QMainWindow):
         if not result:
             self.detailbox.clear()
             return
-        lines = [f"{result.artist} — {result.title}", result.status]
+        self.check_result_freshness(result.path)
+        lines = [f"{result.artist} — {result.title}",
+                 ("Analyse veraltet · TXT- oder Audiodatei seit der letzten Analyse geändert"
+                  if result.path in self.stale_paths else result.status)]
         for label in METRICS:
             metric = result.metrics.get(label, {})
             value = metric.get("ms")
@@ -697,16 +780,22 @@ class Main(QMainWindow):
             self.report_status.setText(f"Durchlauf beendet · {error}")
         elif cancelled:
             self.report_status.setText("Abgebrochen. „Analyse starten“ verwendet gespeicherte Ergebnisse.")
+        elif self.thread and self.thread.only_paths:
+            self.report_status.setText("Songanalyse abgeschlossen. Das aktualisierte Ergebnis wurde gespeichert.")
         else:
             self.report_status.setText("Durchlauf abgeschlossen. Analyse und Top 15 liegen im Berichtsordner.")
 
     def thread_finished(self):
         cached = self.thread.cached
+        stale = set(self.thread.stale_paths)
         self.thread.deleteLater()
         self.thread = None
         self._loading_cached = False
         if cached:
             self.merge_saved_plans()
+        self.stale_paths.update(stale)
+        for path in stale:
+            self.refresh_stale_row(path)
         self._loading_cached=True
         self.restore_open_rows()
         self._loading_cached=False
@@ -714,7 +803,10 @@ class Main(QMainWindow):
         self.apply_filter()
         if cached and self.complete:
             self.complete = False
-            self.report_status.setText(f"{len(self.results)} gespeicherte Ergebnisse geladen. Neue oder geänderte Songs mit Analyse starten prüfen.")
+            if stale:
+                self.report_status.setText(f"{len(self.results)} gespeicherte Ergebnisse geladen · {len(stale)} veraltet. Veraltete Songs einzeln auswählen und neu analysieren.")
+            else:
+                self.report_status.setText(f"{len(self.results)} gespeicherte Ergebnisse geladen. Neue Songs mit „Analyse starten“ hinzufügen.")
         self.refresh_controls()
         self.refresh_stats()
         if self.close_pending:

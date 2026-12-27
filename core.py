@@ -336,8 +336,13 @@ def analysis_cache_key(song: Song, tolerance: int) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def run_scan(root: Path, tolerance: int, callback: Callable, control) -> list[Result]:
+def run_scan(root: Path, tolerance: int, callback: Callable, control,
+             only_paths: set[str] | None = None, force_paths: set[str] | None = None) -> list[Result]:
     paths = discover(root)
+    if only_paths is not None:
+        wanted = {str(Path(path).resolve()) for path in only_paths}
+        paths = [path for path in paths if str(path.resolve()) in wanted]
+    force_paths = {str(Path(path).resolve()) for path in (force_paths or set())}
     results = []
     work_seconds = 0.
     fresh = 0
@@ -353,7 +358,7 @@ def run_scan(root: Path, tolerance: int, callback: Callable, control) -> list[Re
             song = parse_txt(p)
             key = analysis_cache_key(song, tolerance)
             try:
-                cached = cache_get(root, key)
+                cached = None if str(p.resolve()) in force_paths else cache_get(root, key)
             except (sqlite3.Error, ValueError, OSError, TypeError):
                 LOG.exception("Cache konnte nicht gelesen werden: %s", p)
             result = cached or analyze(song, tolerance)
@@ -402,6 +407,26 @@ def cache_get(root: Path, key: str):
         db.execute("create table if not exists results (key text primary key, data text not null)")
         row = db.execute("select data from results where key=?", (key,)).fetchone()
     return Result(**json.loads(row[0])) if row else None
+
+
+def cache_latest_for_path(root: Path, path: Path):
+    """Return the most recently stored analysis for a chart, even when its files changed."""
+    database = db_path(root)
+    needle = json.dumps(str(Path(path).resolve()), ensure_ascii=True)[1:-1]
+    with closing(sqlite3.connect(database)) as db:
+        exists = db.execute("select 1 from sqlite_master where type='table' and name='results'").fetchone()
+        if not exists:
+            return None
+        rows = db.execute("select data from results where instr(data, ?) > 0 order by rowid desc",
+                          (needle,))
+        for (raw,) in rows:
+            try:
+                result = Result(**json.loads(raw))
+            except (TypeError, ValueError):
+                continue
+            if str(Path(result.path).resolve()) == str(Path(path).resolve()):
+                return result
+    return None
 
 
 def cache_put(root: Path, key: str, result: Result):

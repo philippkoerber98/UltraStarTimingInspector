@@ -167,3 +167,54 @@ def test_startup_loads_cached_result(tmp_path):
     window.set_filter("ready")
     assert window.table.isRowHidden(0)
     window.close()
+
+
+def test_changed_cached_song_is_marked_and_can_be_reanalyzed_alone(tmp_path, monkeypatch):
+    import main as main_module
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt
+    from main import Main
+    from core import Result, parse_txt, analysis_cache_key, cache_put
+
+    app=QApplication.instance() or QApplication([])
+    path=tmp_path/"changed.txt"
+    path.write_text("#TITLE:Before\n#ARTIST:Demo\n#BPM:120\n#GAP:0\n: 0 4 0 test\nE\n")
+    old=Result(str(path),"Demo","Before","Timing",None,.5,"Unsicher")
+    cache_put(tmp_path,analysis_cache_key(parse_txt(path),200),old)
+    path.write_text("#TITLE:After edit\n#ARTIST:Demo\n#BPM:120\n#GAP:0\n: 0 4 0 test\nE\n")
+
+    window=Main()
+    window.settings=tmp_path/"settings.ini"
+    window.root.setText(str(tmp_path))
+    monkeypatch.setattr(main_module,"APP_DATA",tmp_path/"app")
+    window.begin_cached()
+    for _ in range(400):
+        if window.thread is None: break
+        QTest.qWait(20)
+    assert str(path) in window.stale_paths
+    assert window.table.item(0,7).text()=="Analyse veraltet"
+
+    called={}
+    def fake_scan(root,tolerance,callback,control,only_paths=None,force_paths=None):
+        called["only_paths"]=only_paths
+        called["force_paths"]=force_paths
+        fresh=Result(str(path),"Demo","After edit","Timing",None,.7,"Teilweise analysierbar")
+        cache_put(root,analysis_cache_key(parse_txt(path),tolerance),fresh)
+        callback(1,1,None,fresh)
+        return [fresh]
+    monkeypatch.setattr(main_module,"run_scan",fake_scan)
+    window.table.item(0,0).setCheckState(Qt.Checked)
+    window.reanalyze_selected()
+    for _ in range(400):
+        if window.thread is None: break
+        QTest.qWait(20)
+    assert called=={"only_paths":{str(path)},"force_paths":{str(path)}}
+    assert str(path) not in window.stale_paths
+    assert window.table.rowCount()==1
+    assert window.table.item(0,7).text()=="Teilweise analysierbar"
+    path.write_text("#TITLE:Edited while open\n#ARTIST:Demo\n#BPM:120\n#GAP:0\n: 0 4 0 test\nE\n")
+    window.refresh_stats()
+    assert str(path) in window.stale_paths
+    assert window.table.item(0,7).text()=="Analyse veraltet"
+    window.close()
