@@ -22,6 +22,7 @@ The application uses Python, PySide6, PyTorch/TorchAudio, Demucs, FFmpeg, NumPy,
 - Scan controls for pausing, resuming, cancelling, reusing cached audio data, and resuming saved results.
 - Separate findings for GAP, timing drift, local note positions, and note lengths. Uncertain or incomplete measurements are labelled accordingly.
 - Sortable and filterable results table with individual checkboxes and a header checkbox for selecting all visible rows.
+- Search by artist, title, or error and filter the result list by analysis or manual-review status.
 - A folder button in each table row opens the directory containing that song's TXT file.
 - **Export CSV** saves all loaded results, TXT/audio paths, status, timing deviation, confidence, current TXT GAP/BPM values, per-error-type metrics, and any repair approvals. Filtered-out rows are included.
 - **Refresh changed songs individually** marks cached results stale when a TXT or its audio changes and lets you select one song and run a fresh analysis without rescanning the library.

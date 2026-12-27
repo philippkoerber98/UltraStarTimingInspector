@@ -14,14 +14,14 @@ from PySide6.QtGui import QDesktopServices, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSpinBox,
-    QMenu, QToolButton, QInputDialog, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
+    QMenu, QToolButton, QInputDialog, QComboBox, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from core import METRICS, Result, export_report, run_scan
 from drift_preflight import timing_text
 from global_timing import DRIFT, GAP
 from repair import DUET, MANUAL, apply_plan, backups_for, file_digest, plans_from_file, prepare, restore, save_plans, selected_plans
-from manual_review import ReviewStore, blocking_reason, priority, review_required
+from manual_review import STATUSES as REVIEW_STATUSES, ReviewStore, blocking_reason, priority, review_required
 
 from design import theme, button, row, label, icon
 
@@ -67,6 +67,21 @@ class CheckColumn(QStyledItemDelegate):
             return model.setData(index,value,Qt.CheckStateRole)
         if event.type() in (QEvent.MouseButtonPress,QEvent.MouseButtonDblClick): return False
         return super().editorEvent(event,model,option,index)
+
+
+class SearchLineEdit(QLineEdit):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.search_glyph = QLabel(self)
+        self.search_glyph.setPixmap(icon("search").pixmap(QSize(16, 16)))
+        self.search_glyph.setFixedSize(20, 20)
+        self.search_glyph.setAlignment(Qt.AlignCenter)
+        self.search_glyph.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setTextMargins(30, 0, 5, 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.search_glyph.move(6, max(0, (self.height() - self.search_glyph.height()) // 2))
 
 class NumericItem(QTableWidgetItem):
     def __init__(self, label, value):
@@ -253,11 +268,16 @@ class Main(QMainWindow):
         layout.addWidget(self.report_status)
 
         toolbar = row(layout)
-        self.filterbox = QLineEdit()
-        self.filterbox.addAction(icon("search"), QLineEdit.LeadingPosition)
+        self.filterbox = SearchLineEdit()
         self.filterbox.setPlaceholderText("Interpret, Titel oder Fehler suchen")
         self.filterbox.setMinimumWidth(185)
         toolbar.addWidget(self.filterbox, 1)
+        self.status_filter = QComboBox()
+        self.status_filter.addItem("Alle Status", "")
+        self.status_filter.setMinimumWidth(145)
+        for status in REVIEW_STATUSES:
+            self.status_filter.addItem(status, status)
+        toolbar.addWidget(self.status_filter)
         self.all_filter = button(toolbar, "Alle Songs", lambda: self.set_filter("all"))
         self.manual_only = button(toolbar, "Manuell prüfen", lambda: self.set_filter("manual"))
         self.verified_only = button(toolbar, "Reparierbar", lambda: self.set_filter("ready"))
@@ -267,6 +287,7 @@ class Main(QMainWindow):
         self.manual_only.toggled.connect(self.manual_filter_changed)
         self.verified_only.toggled.connect(self.apply_filter)
         self.filterbox.textChanged.connect(self.apply_filter)
+        self.status_filter.currentIndexChanged.connect(self.apply_filter)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeader(CheckHeader(Qt.Horizontal,self.table))
         self.table.setItemDelegateForColumn(0,CheckColumn(self.table))
@@ -392,6 +413,7 @@ class Main(QMainWindow):
             path=self.table.item(row,0).data(Qt.UserRole)
             if self.results[path].status==OPEN:
                 self.table.item(row,7).setText(OPEN)
+                self.register_status_filter(OPEN)
                 if self.results[path].deviation_ms is None: self.table.item(row,5).setText("—")
 
     def review_store(self):
@@ -463,6 +485,7 @@ class Main(QMainWindow):
             if item and item.data(Qt.UserRole) == path:
                 status = self.table.item(row, 7)
                 status.setText("Analyse veraltet")
+                self.register_status_filter("Analyse veraltet")
                 status.setToolTip("TXT- oder Audiodatei wurde seit der letzten Analyse geändert. Song auswählen und einzeln neu analysieren.")
                 status.setForeground(QColor("#F2C281"))
                 break
@@ -619,15 +642,21 @@ class Main(QMainWindow):
         check.setCheckState(Qt.Checked if self.selection.get(result.path, False) else Qt.Unchecked)
         check.setData(Qt.UserRole, result.path)
         self.table.setItem(row, 0, check)
+        folder_cell = QWidget(self.table)
+        folder_layout = QHBoxLayout(folder_cell)
+        folder_layout.setContentsMargins(0, 0, 0, 0)
+        folder_layout.setSpacing(0)
         folder_button = QToolButton(self.table)
         folder_button.setObjectName("rowFolder")
         folder_button.setIcon(icon("folder"))
         folder_button.setIconSize(QSize(18, 18))
+        folder_button.setFixedSize(26, 26)
         folder_button.setCursor(Qt.PointingHandCursor)
         folder_button.setToolTip("Ordner dieser TXT-Datei in Explorer öffnen")
         folder_button.setAccessibleName("Songordner öffnen")
         folder_button.clicked.connect(lambda checked=False, button=folder_button: self.open_table_song_folder(button))
-        self.table.setCellWidget(row, 1, folder_button)
+        folder_layout.addWidget(folder_button, 0, Qt.AlignCenter)
+        self.table.setCellWidget(row, 1, folder_cell)
         deviation = result.deviation_ms
         values = (
             QTableWidgetItem(result.artist), QTableWidgetItem(result.title), QTableWidgetItem(result.error_type),
@@ -643,6 +672,7 @@ class Main(QMainWindow):
             values[-1].setText("Analyse veraltet")
             values[-1].setToolTip("TXT- oder Audiodatei wurde seit der letzten Analyse geändert. Song auswählen und einzeln neu analysieren.")
             values[-1].setForeground(QColor("#F2C281"))
+        self.register_status_filter(values[-1].text())
         for column, item in enumerate(values, 2):
             self.table.setItem(row, column, item)
         self.table.setSortingEnabled(sorting)
@@ -655,7 +685,8 @@ class Main(QMainWindow):
             return
         self.all_filter.setChecked(not self.manual_only.isChecked() and not self.verified_only.isChecked())
         query = self.filterbox.text().strip().casefold()
-        store = self.review_store() if self.manual_only.isChecked() else None
+        chosen_status = self.status_filter.currentData()
+        store = self.review_store() if self.manual_only.isChecked() or chosen_status in REVIEW_STATUSES else None
         for row in range(self.table.rowCount()):
             match = not query or any(query in item.text().casefold() for col in range(2, 8)
                                      if (item := self.table.item(row, col)) is not None)
@@ -671,8 +702,20 @@ class Main(QMainWindow):
                 if path in self.results:
                     self.table.item(row, 7).setToolTip(
                         f'{self.cached_status(store, path)} · {blocking_reason(self.results[path], self.plans.get(path))}')
+            if chosen_status:
+                check = self.table.item(row, 0)
+                path = check.data(Qt.UserRole) if check else None
+                if chosen_status in REVIEW_STATUSES:
+                    status_match = bool(path and self.cached_status(store, path) == chosen_status)
+                else:
+                    status_match = self.table.item(row, 7).text() == chosen_status
+                match = bool(match and status_match)
             self.table.setRowHidden(row, not match)
         self.refresh_stats()
+
+    def register_status_filter(self, status):
+        if status and self.status_filter.findData(status) < 0:
+            self.status_filter.addItem(status, status)
 
     def update_selection(self, item):
         if item.column() == 0:
@@ -738,7 +781,8 @@ class Main(QMainWindow):
         stopping = scanning and self.thread.control["cancel"]
         ready = not running
         for widget in (self.root, self.pick_button, self.start, self.more, self.filterbox,
-                       self.all_filter, self.verified_only, self.manual_only, self.review_start, self.edit_timing):
+                       self.status_filter, self.all_filter, self.verified_only, self.manual_only,
+                       self.review_start, self.edit_timing):
             widget.setEnabled(ready)
         self.start.setVisible(not scanning)
         self.pause.setVisible(scanning and not self.thread.cached and not paused)
@@ -1122,6 +1166,7 @@ class Main(QMainWindow):
             item = self.results.get(check.data(Qt.UserRole)) if check else None
             if item:
                 self.table.item(row, 7).setText(item.status)
+                self.register_status_filter(item.status)
                 if item.status in (MANUAL,OPEN):
                     self.table.item(row, 7).setToolTip("")
                     self.table.item(row, 4).setText(item.error_type)

@@ -72,7 +72,7 @@ def test_filters_header_and_visible_selection(tmp_path):
 
 def test_song_folder_button_and_csv_export(tmp_path, monkeypatch):
     import csv
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from PySide6.QtWidgets import QApplication, QFileDialog, QToolButton
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QDesktopServices
     from main import Main
@@ -90,7 +90,7 @@ def test_song_folder_button_and_csv_export(tmp_path, monkeypatch):
     window.review_store().set_status(str(path), "Manuell korrigiert")
     opened=[]
     monkeypatch.setattr(QDesktopServices,"openUrl",lambda url: opened.append(url.toLocalFile()))
-    folder_button=window.table.cellWidget(0,1)
+    folder_button=window.table.cellWidget(0,1).findChild(QToolButton)
     folder_button.click()
     assert opened==[QUrl.fromLocalFile(str(song_dir.resolve())).toLocalFile()]
 
@@ -105,6 +105,35 @@ def test_song_folder_button_and_csv_export(tmp_path, monkeypatch):
     assert row["Abweichung (ms)"]=="420"
     assert row["GAP Details"]
     assert row["Manueller Prüfstatus"]=="Manuell korrigiert"
+    window.close()
+
+
+def test_status_filter_search_and_folder_icon_alignment(tmp_path):
+    from PySide6.QtWidgets import QApplication, QToolButton
+    from main import Main
+    from core import Result
+
+    app=QApplication.instance() or QApplication([])
+    failed=tmp_path/"failed.txt"
+    passed=tmp_path/"passed.txt"
+    for path,title in ((failed,"Failed"),(passed,"Passed")):
+        path.write_text(f"#TITLE:{title}\n#ARTIST:Demo\n#BPM:120\n#GAP:0\n: 0 4 0 test\nE\n")
+    window=Main()
+    window.root.setText(str(tmp_path))
+    window.add_result(1,2,None,Result(str(failed),"Demo","Failed","GAP",500,.8,"Fehlerhaft"))
+    window.add_result(2,2,None,Result(str(passed),"Demo","Passed","Timing",None,.95,"Kein signifikanter globaler Timingfehler erkannt"))
+    window.show()
+    app.processEvents()
+    window.status_filter.setCurrentIndex(window.status_filter.findData("Fehlerhaft"))
+    assert [window.table.item(row,3).text() for row in range(window.table.rowCount())
+            if not window.table.isRowHidden(row)]==["Failed"]
+    window.status_filter.setCurrentIndex(0)
+    window.filterbox.setText("Passed")
+    assert not window.table.isRowHidden(1)
+    assert window.filterbox.search_glyph.y()==(window.filterbox.height()-window.filterbox.search_glyph.height())//2
+    folder_cell=window.table.cellWidget(0,1)
+    folder_button=folder_cell.findChild(QToolButton)
+    assert abs(folder_button.geometry().center().y()-folder_cell.height()/2)<=1
     window.close()
 
 def test_repair_outcome_keeps_title_and_updates_correct_columns(tmp_path, monkeypatch):
